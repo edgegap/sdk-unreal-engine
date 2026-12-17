@@ -30,7 +30,7 @@ public:
 
 	// ---- Matchmaker
 
-	/** Matchmaker URL from the dashboard, e.g. https://om-xxxxxxxxxx.edgegap.net (env EDGEGAP_MM_URL, -EdgegapMMUrl=). */
+	/** Matchmaker URL, as scripts/edgegap-setup prints it (or GET /v3/managed-services/matchmaking/instances/{id}/access), e.g. https://om-xxxxxxxxxx.edgegap.net (env EDGEGAP_MM_URL, -EdgegapMMUrl=). */
 	UPROPERTY(Config, EditAnywhere, Category = "Matchmaker")
 	FString MatchmakerUrl;
 
@@ -67,7 +67,7 @@ public:
 
 	// ---- Server browser
 
-	/** Server browser URL from the dashboard (env EDGEGAP_SB_URL, -EdgegapSBUrl=). */
+	/** Server browser URL, as scripts/edgegap-setup prints it (or GET /v3/managed-services/server-browser/instances/{id}/access) (env EDGEGAP_SB_URL, -EdgegapSBUrl=). */
 	UPROPERTY(Config, EditAnywhere, Category = "Server Browser")
 	FString ServerBrowserUrl;
 
@@ -128,19 +128,11 @@ class EDGEGAPSDK_API UEdgegapUserSecrets : public UDeveloperSettings
 public:
 	virtual FName GetCategoryName() const override { return TEXT("Plugins"); }
 
-	/** Organization API token from the dashboard (Dashboard > User Settings > Tokens). Without the "token " prefix. */
+	/** Organization API token (Dashboard > User Settings > Tokens). Without the "token " prefix. Build and Push also uses it to get short-lived registry credentials. */
 	UPROPERTY(Config, EditAnywhere, Category = "Edgegap API", meta = (PasswordField = true))
 	FString ApiToken;
 
 	/** Server browser server token, for testing server-side calls in the editor. */
 	UPROPERTY(Config, EditAnywhere, Category = "Server Browser", meta = (PasswordField = true))
 	FString ServerBrowserServerToken;
-
-	/** Container registry user (Dashboard > Container Registry), for Build and Push. */
-	UPROPERTY(Config, EditAnywhere, Category = "Container Registry")
-	FString RegistryUsername;
-
-	/** Container registry token, for Build and Push and for the app version's private registry login. */
-	UPROPERTY(Config, EditAnywhere, Category = "Container Registry", meta = (PasswordField = true))
-	FString RegistryToken;
 };

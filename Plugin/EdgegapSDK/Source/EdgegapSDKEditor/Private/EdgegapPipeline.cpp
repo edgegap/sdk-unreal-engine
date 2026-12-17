@@ -104,6 +104,8 @@ void FEdgegapPipeline::Finish(bool bOk)
 {
 	if (!bRunning) { return; }
 	bRunning = false;
+	TArray<TFunction<void()>> ToRun = MoveTemp(Cleanups);
+	for (TFunction<void()>& Cleanup : ToRun) { Cleanup(); }
 	Log(FString::Printf(TEXT("== %s: %s"), *Title, bOk ? TEXT("done") : bCancelled ? TEXT("cancelled") : TEXT("failed (see log above)")), !bOk);
 	if (Notification.IsValid())
 	{

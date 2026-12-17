@@ -91,7 +91,7 @@ FEdgegapMMApi::GetBackfill(BackfillId, [](const FEdgegapMMReadBackfillResponse& 
 
 | Setting | Meaning |
 | --- | --- |
-| Matchmaker Url / Matchmaker Token | From the dashboard. The token is meant for clients. |
+| Matchmaker Url / Matchmaker Token | Printed by `scripts/edgegap-setup.sh` (`GET /v3/managed-services/matchmaking/instances/{id}/access`). The token is meant for clients. |
 | Poll Interval Seconds | Time between assignment checks (≥ 1) |
 | Search Timeout Seconds | 0 = rely on the matchmaker's ticket expiration |
 | Travel On Match | Connect as soon as a server is assigned |

@@ -5,6 +5,7 @@
 #include "EdgegapPipeline.h"
 #include "EdgegapSettings.h"
 #include "Containers/Ticker.h"
+#include "EdgegapJson.h"
 #include "Generated/EdgegapAPIApi.h"
 #include "HAL/FileManager.h"
 #include "Misc/App.h"
@@ -35,21 +36,20 @@ namespace
 		return FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Edgegap/Docker"));
 	}
 
-	FString ImageName()
+	/** Local tag of the built image; it is tagged for the registry once the registry is known. */
+	FString LocalImage(const FString& Version)
 	{
-		const UEdgegapBuildSettings* S = GetDefault<UEdgegapBuildSettings>();
-		return FString::Printf(TEXT("%s/%s/%s"), *S->RegistryUrl, *S->RegistryProject, *S->AppName.ToLower());
+		return GetDefault<UEdgegapBuildSettings>()->AppName.ToLower() + TEXT(":") + Version;
 	}
 
 	FString Quote(const FString& Value) { return TEXT("\"") + Value + TEXT("\""); }
 
-	bool CheckSettings(bool bNeedsRegistry)
+	bool CheckSettings()
 	{
 		const UEdgegapBuildSettings* S = GetDefault<UEdgegapBuildSettings>();
 		TArray<FString> Missing;
 		if (S->AppName.IsEmpty()) { Missing.Add(TEXT("App Name")); }
 		if (FEdgegapHttp::GetAuthorization(EEdgegapService::Api).IsEmpty()) { Missing.Add(TEXT("API Token (Edgegap (my secrets))")); }
-		if (bNeedsRegistry && S->RegistryProject.IsEmpty()) { Missing.Add(TEXT("Registry Project")); }
 		if (Missing.Num() > 0)
 		{
 			FEdgegapPipeline::Log(TEXT("Missing settings: ") + FString::Join(Missing, TEXT(", ")), true);
@@ -85,18 +85,6 @@ namespace
 			*Project, *ServerBinary(), *Project, *Args);
 	}
 
-	FString RegistryUsername()
-	{
-		const FString Value = GetDefault<UEdgegapUserSecrets>()->RegistryUsername;
-		return Value.IsEmpty() ? FPlatformMisc::GetEnvironmentVariable(TEXT("EDGEGAP_REGISTRY_USERNAME")) : Value;
-	}
-
-	FString RegistryToken()
-	{
-		const FString Value = GetDefault<UEdgegapUserSecrets>()->RegistryToken;
-		return Value.IsEmpty() ? FPlatformMisc::GetEnvironmentVariable(TEXT("EDGEGAP_REGISTRY_TOKEN")) : Value;
-	}
-
 	FString UatArgs(const FString& ProjectFile, const FString& ArchiveDir, bool bQuotePaths = true)
 	{
 		const UEdgegapBuildSettings* S = GetDefault<UEdgegapBuildSettings>();
@@ -109,6 +97,82 @@ namespace
 	FString DockerExe()
 	{
 		return PLATFORM_WINDOWS ? TEXT("docker.exe") : TEXT("docker");
+	}
+
+	/** POST /v3/container-registry: creates the organization's registry if needed (idempotent) and gives its host and project. */
+	void LookUpRegistry(TWeakPtr<FEdgegapPipeline> Weak, TFunction<void(bool)> Next)
+	{
+		FEdgegapHttp::Send(EEdgegapService::Api, TEXT("POST"), TEXT("/v3/container-registry"), FString(), TMap<FString, FString>(),
+			[Weak, Next](const FEdgegapResponse& R)
+		{
+			TSharedPtr<FEdgegapPipeline> P = Weak.Pin();
+			if (!P) { return; }
+			const TSharedPtr<FJsonObject> Obj = R.Error.bFailed ? nullptr : EdgegapJson::ParseObject(R.Body);
+			FString Host;
+			FString Project;
+			if (!Obj.IsValid() || !Obj->TryGetStringField(TEXT("project"), Project) || Project.IsEmpty())
+			{
+				FEdgegapPipeline::Log(TEXT("Container registry: ") + (R.Error.bFailed ? R.Error.Message : FString(TEXT("unexpected answer"))), true);
+				Next(false);
+				return;
+			}
+			if (!Obj->TryGetStringField(TEXT("registry_host"), Host) || Host.IsEmpty()) { Host = TEXT("registry.edgegap.com"); }
+			P->Vars.Add(TEXT("registry_host"), Host);
+			P->Vars.Add(TEXT("registry_project"), Project);
+			FEdgegapPipeline::Log(FString::Printf(TEXT("Container registry: %s/%s"), *Host, *Project));
+			Next(true);
+		});
+	}
+
+	/** DELETE /v3/container-registry/short-lived-credentials/{id}. Unused credentials also expire on their own after 24 hours. */
+	void DeleteCredentials(const FString& Id, TFunction<void()> Done = nullptr)
+	{
+		FEdgegapHttp::Send(EEdgegapService::Api, TEXT("DELETE"), TEXT("/v3/container-registry/short-lived-credentials/") + Id, FString(), TMap<FString, FString>(),
+			[Done](const FEdgegapResponse& R)
+		{
+			if (R.Error.bFailed && R.Status != 404)
+			{
+				FEdgegapPipeline::Log(TEXT("Could not delete the short-lived registry credentials (they expire within 24 hours): ") + R.Error.Message, true);
+			}
+			else
+			{
+				FEdgegapPipeline::Log(TEXT("Deleted the short-lived registry credentials."));
+			}
+			if (Done) { Done(); }
+		});
+	}
+
+	/** docker login with the short-lived secret, then docker push. Fresh credentials can be refused for a few seconds: up to 4 tries. */
+	void LoginAndPush(TWeakPtr<FEdgegapPipeline> Weak, const FString& Remote, int32 Try, TFunction<void(bool)> Next)
+	{
+		TSharedPtr<FEdgegapPipeline> P = Weak.Pin();
+		if (!P) { return; }
+		const FString Host = P->Vars.FindRef(TEXT("registry_host"));
+		const FString User = P->Vars.FindRef(TEXT("registry_user"));
+		TMap<FString, FString> Env;
+		Env.Add(TEXT("EDGEGAP_REGISTRY_SECRET"), P->Vars.FindRef(TEXT("registry_secret")));
+#if PLATFORM_WINDOWS
+		FEdgegapPipeline::FStep Login = P->Process(TEXT("powershell.exe"), FString::Printf(
+			TEXT("-NoProfile -NonInteractive -Command \"$env:EDGEGAP_REGISTRY_SECRET | docker login %s -u '%s' --password-stdin\""), *Host, *User), Env);
+#else
+		FEdgegapPipeline::FStep Login = P->Process(TEXT("/bin/sh"), FString::Printf(
+			TEXT("-c \"printf %%s \\\"$EDGEGAP_REGISTRY_SECRET\\\" | docker login %s -u '%s' --password-stdin\""), *Host, *User), Env);
+#endif
+		FEdgegapPipeline::FStep Push = P->Process(DockerExe(), TEXT("push ") + Remote);
+		Login([Weak, Remote, Try, Next, Push](bool)
+		{
+			Push([Weak, Remote, Try, Next](bool bPushed)
+			{
+				if (bPushed) { Next(true); return; }
+				if (Try >= 4) { FEdgegapPipeline::Log(TEXT("docker push failed after 4 tries."), true); Next(false); return; }
+				FEdgegapPipeline::Log(TEXT("Push refused; new credentials can take a few seconds to be accepted. Retrying in 5 seconds."));
+				FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Weak, Remote, Try, Next](float)
+				{
+					LoginAndPush(Weak, Remote, Try + 1, Next);
+					return false;
+				}), 5.0f);
+			});
+		});
 	}
 
 	void PollUntilReady(const FString& RequestId, double Deadline, TFunction<void(bool)> Next)
@@ -158,22 +222,28 @@ void EdgegapEditorActions::VerifyToken()
 	});
 }
 
-TSharedRef<FEdgegapPipeline> EdgegapEditorActions::BuildAndPush(bool bSkipBuild)
+TSharedRef<FEdgegapPipeline> EdgegapEditorActions::BuildAndPush(EEdgegapPushMode Mode)
 {
-	if (GetDefault<UEdgegapBuildSettings>()->VersionName.IsEmpty() && !bSkipBuild) { GLastVersion.Reset(); }
+	if (GetDefault<UEdgegapBuildSettings>()->VersionName.IsEmpty() && Mode != EEdgegapPushMode::VersionOnly) { GLastVersion.Reset(); }
 	const FString Version = CurrentVersion();
-	TSharedRef<FEdgegapPipeline> P = MakeShared<FEdgegapPipeline>(bSkipBuild ? TEXT("Edgegap: create version ") + Version : TEXT("Edgegap: build and push ") + Version);
-	if (!CheckSettings(true)) { P->Add(TEXT("Check settings"), [](TFunction<void(bool)> Next) { Next(false); }); return P; }
+	const TCHAR* Title = Mode == EEdgegapPushMode::VersionOnly ? TEXT("Edgegap: create version ")
+		: Mode == EEdgegapPushMode::ImageOnly ? TEXT("Edgegap: build image and push ") : TEXT("Edgegap: build and push ");
+	TSharedRef<FEdgegapPipeline> P = MakeShared<FEdgegapPipeline>(Title + Version);
+	if (!CheckSettings()) { P->Add(TEXT("Check settings"), [](TFunction<void(bool)> Next) { Next(false); }); return P; }
 
 	const UEdgegapBuildSettings* S = GetDefault<UEdgegapBuildSettings>();
 	const FString ProjectFile = FPaths::ConvertRelativePathToFull(FPaths::GetProjectFilePath());
 	const FString ProjectDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir());
 	const FString Staging = StagingDir();
-	const FString Image = ImageName() + TEXT(":") + Version;
+	const FString Local = LocalImage(Version);
+	TWeakPtr<FEdgegapPipeline> Weak = P;
 
-	if (!bSkipBuild)
+	// Registry host and project come from the API: nothing to copy from the dashboard.
+	P->Add(TEXT("Look up the container registry"), [Weak](TFunction<void(bool)> Next) { LookUpRegistry(Weak, MoveTemp(Next)); });
+
+	if (Mode != EEdgegapPushMode::VersionOnly)
 	{
-		if (S->BuildMode == EEdgegapBuildMode::Docker)
+		if (Mode == EEdgegapPushMode::Full && S->BuildMode == EEdgegapBuildMode::Docker)
 		{
 			const FString UnrealImage = S->UnrealImage.IsEmpty()
 				? FString::Printf(TEXT("ghcr.io/epicgames/unreal-engine:dev-slim-%d.%d.%d"), ENGINE_MAJOR_VERSION, ENGINE_MINOR_VERSION, ENGINE_PATCH_VERSION)
@@ -196,7 +266,7 @@ TSharedRef<FEdgegapPipeline> EdgegapEditorActions::BuildAndPush(bool bSkipBuild)
 				TEXT("run --rm -u root -v %s:/src -v %s:/work %s bash -c \"%s\""),
 				*Quote(MountDir), *Volume, *UnrealImage, *Script)));
 		}
-		else
+		else if (Mode == EEdgegapPushMode::Full)
 		{
 			const FString Uat = FPaths::ConvertRelativePathToFull(FPaths::EngineDir() / (PLATFORM_WINDOWS ? TEXT("Build/BatchFiles/RunUAT.bat") : TEXT("Build/BatchFiles/RunUAT.sh")));
 			P->Add(TEXT("Package Linux server (local engine)"), P->Process(Uat, UatArgs(ProjectFile, Staging)));
@@ -215,31 +285,57 @@ TSharedRef<FEdgegapPipeline> EdgegapEditorActions::BuildAndPush(bool bSkipBuild)
 			FEdgegapPipeline::Log(TEXT("Wrote ") + Staging / TEXT("Dockerfile"));
 			Next(bOk);
 		});
-		P->Add(TEXT("Build image"), P->Process(DockerExe(), FString::Printf(TEXT("build --platform linux/amd64 -t %s %s"), *Image, *Quote(Staging))));
+		P->Add(TEXT("Build image"), P->Process(DockerExe(), FString::Printf(TEXT("build --platform linux/amd64 -t %s %s"), *Local, *Quote(Staging))));
 
-		TMap<FString, FString> Env;
-		Env.Add(TEXT("EDGEGAP_REGISTRY_TOKEN"), RegistryToken());
-		if (RegistryUsername().IsEmpty() || RegistryToken().IsEmpty())
+		// Short-lived push credentials (POST /v3/container-registry/short-lived-credentials), deleted
+		// right after the push, and in any case when the pipeline ends, even if it fails.
+		TSharedRef<FString> CredentialId = MakeShared<FString>();
+		P->AddCleanup([CredentialId]() { if (!CredentialId->IsEmpty()) { DeleteCredentials(*CredentialId); CredentialId->Reset(); } });
+		P->Add(TEXT("Get short-lived registry credentials"), [Weak, CredentialId](TFunction<void(bool)> Next)
 		{
-			P->Add(TEXT("Log in to the registry"), [](TFunction<void(bool)> Next)
+			FEdgegapHttp::Send(EEdgegapService::Api, TEXT("POST"), TEXT("/v3/container-registry/short-lived-credentials"),
+				TEXT("{\"label\":\"unreal-editor\"}"), TMap<FString, FString>(), [Weak, CredentialId, Next](const FEdgegapResponse& R)
 			{
-				FEdgegapPipeline::Log(TEXT("No registry username/token (Edgegap (my secrets) or EDGEGAP_REGISTRY_USERNAME/TOKEN): pushing with your existing docker login."));
+				TSharedPtr<FEdgegapPipeline> Pinned = Weak.Pin();
+				if (!Pinned) { return; }
+				const TSharedPtr<FJsonObject> Obj = R.Error.bFailed ? nullptr : EdgegapJson::ParseObject(R.Body);
+				FString Id;
+				FString User;
+				FString Secret;
+				if (!Obj.IsValid() || !Obj->TryGetStringField(TEXT("id"), Id) || !Obj->TryGetStringField(TEXT("username"), User)
+					|| !Obj->TryGetStringField(TEXT("secret"), Secret))
+				{
+					FEdgegapPipeline::Log(TEXT("Short-lived registry credentials: ") + (R.Error.bFailed ? R.Error.Message : FString(TEXT("unexpected answer"))), true);
+					Next(false);
+					return;
+				}
+				*CredentialId = Id;
+				Pinned->Vars.Add(TEXT("registry_user"), User);
+				Pinned->Vars.Add(TEXT("registry_secret"), Secret);
+				FEdgegapPipeline::Log(TEXT("Got short-lived registry credentials for ") + User);
 				Next(true);
 			});
-		}
-		else  // a failed login only warns: an earlier docker login may still allow the push
+		});
+		P->Add(TEXT("Push image"), [Weak, Local, Version](TFunction<void(bool)> Next)
 		{
-#if PLATFORM_WINDOWS
-			P->Add(TEXT("Log in to the registry"), FEdgegapPipeline::WarnOnFailure(P->Process(TEXT("powershell.exe"), FString::Printf(
-				TEXT("-NoProfile -NonInteractive -Command \"$env:EDGEGAP_REGISTRY_TOKEN | docker login %s -u '%s' --password-stdin\""),
-				*S->RegistryUrl, *RegistryUsername()), Env)));
-#else
-			P->Add(TEXT("Log in to the registry"), FEdgegapPipeline::WarnOnFailure(P->Process(TEXT("/bin/sh"), FString::Printf(
-				TEXT("-c \"printf %%s \\\"$EDGEGAP_REGISTRY_TOKEN\\\" | docker login %s -u '%s' --password-stdin\""),
-				*S->RegistryUrl, *RegistryUsername()), Env)));
-#endif
-		}
-		P->Add(TEXT("Push image"), P->Process(DockerExe(), TEXT("push ") + Image));
+			TSharedPtr<FEdgegapPipeline> Pinned = Weak.Pin();
+			if (!Pinned) { return; }
+			const FString Remote = FString::Printf(TEXT("%s/%s/%s:%s"), *Pinned->Vars.FindRef(TEXT("registry_host")),
+				*Pinned->Vars.FindRef(TEXT("registry_project")), *GetDefault<UEdgegapBuildSettings>()->AppName.ToLower(), *Version);
+			FEdgegapPipeline::FStep Tag = Pinned->Process(DockerExe(), FString::Printf(TEXT("tag %s %s"), *Local, *Remote));
+			Tag([Weak, Remote, Next](bool bTagged)
+			{
+				if (!bTagged) { Next(false); return; }
+				LoginAndPush(Weak, Remote, 1, Next);
+			});
+		});
+		P->Add(TEXT("Delete the short-lived registry credentials"), [Weak, CredentialId](TFunction<void(bool)> Next)
+		{
+			if (TSharedPtr<FEdgegapPipeline> Pinned = Weak.Pin()) { Pinned->Vars.Remove(TEXT("registry_secret")); }
+			const FString Id = *CredentialId;
+			CredentialId->Reset();
+			DeleteCredentials(Id, [Next]() { Next(true); });
+		});
 	}
 
 	const FString AppName = S->AppName;
@@ -260,17 +356,17 @@ TSharedRef<FEdgegapPipeline> EdgegapEditorActions::BuildAndPush(bool bSkipBuild)
 		});
 	});
 
-	P->Add(TEXT("Create the app version"), [Version](TFunction<void(bool)> Next)
+	P->Add(TEXT("Create the app version"), [Weak, Version](TFunction<void(bool)> Next)
 	{
+		TSharedPtr<FEdgegapPipeline> Pinned = Weak.Pin();
+		if (!Pinned) { return; }
 		const UEdgegapBuildSettings* S = GetDefault<UEdgegapBuildSettings>();
 		FEdgegapAPIAppVersionCreatePayload Body;
 		Body.Name = Version;
 		Body.bIsActive = true;
-		Body.DockerRepository = S->RegistryUrl;
-		Body.DockerImage = S->RegistryProject + TEXT("/") + S->AppName.ToLower();
+		Body.DockerRepository = Pinned->Vars.FindRef(TEXT("registry_host"));
+		Body.DockerImage = Pinned->Vars.FindRef(TEXT("registry_project")) + TEXT("/") + S->AppName.ToLower();
 		Body.DockerTag = Version;
-		Body.PrivateUsername = RegistryUsername();
-		Body.PrivateToken = RegistryToken();
 		Body.ReqCpu = S->ReqCpu;
 		Body.ReqMemory = S->ReqMemory;
 		Body.MaxDuration = S->MaxDurationMinutes;
@@ -280,15 +376,14 @@ TSharedRef<FEdgegapPipeline> EdgegapEditorActions::BuildAndPush(bool bSkipBuild)
 		Port.Name = S->PortName;
 		Port.bToCheck = !S->Protocol.Contains(TEXT("UDP"));  // Edgegap cannot health-check a UDP port
 		Body.Ports.Add(Port);
-		const bool bNoPullLogin = Body.PrivateUsername.IsEmpty() || Body.PrivateToken.IsEmpty();
-		FEdgegapAPIApi::CreateAppVersion(S->AppName, Body, [Version, Next, bNoPullLogin](const FEdgegapAPIAppVersionCreateResponse&, const FEdgegapError& Error)
+		// registry_profile "Edgegap": Edgegap pulls from your organization's registry by itself, so the version stores no registry login.
+		const TSharedRef<FJsonObject> Json = Body.WriteJson();
+		Json->SetStringField(TEXT("registry_profile"), TEXT("Edgegap"));
+		FEdgegapHttp::Send(EEdgegapService::Api, TEXT("POST"), TEXT("/v1/app/") + S->AppName + TEXT("/version"), EdgegapJson::ObjectToString(Json),
+			TMap<FString, FString>(), [Version, Next](const FEdgegapResponse& R)
 		{
-			FEdgegapPipeline::Log(Error.bFailed ? Error.Message : TEXT("Created version ") + Version, Error.bFailed);
-			if (!Error.bFailed && bNoPullLogin)
-			{
-				FEdgegapPipeline::Log(TEXT("The version has no registry login: add it in the dashboard (version > Container Registry) before deploying, or set it in Edgegap (my secrets)."));
-			}
-			Next(!Error.bFailed);
+			FEdgegapPipeline::Log(R.Error.bFailed ? R.Error.Message : TEXT("Created version ") + Version, R.Error.bFailed);
+			Next(!R.Error.bFailed);
 		});
 	});
 	return P;
@@ -298,7 +393,7 @@ TSharedRef<FEdgegapPipeline> EdgegapEditorActions::DeployTestServer()
 {
 	const FString Version = CurrentVersion();
 	TSharedRef<FEdgegapPipeline> P = MakeShared<FEdgegapPipeline>(TEXT("Edgegap: deploy ") + Version);
-	if (!CheckSettings(false)) { P->Add(TEXT("Check settings"), [](TFunction<void(bool)> Next) { Next(false); }); return P; }
+	if (!CheckSettings()) { P->Add(TEXT("Check settings"), [](TFunction<void(bool)> Next) { Next(false); }); return P; }
 
 	TWeakPtr<FEdgegapPipeline> Weak = P;
 	P->Add(TEXT("Find this machine's public IP"), [Weak](TFunction<void(bool)> Next)
