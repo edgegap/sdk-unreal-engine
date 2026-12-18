@@ -82,9 +82,13 @@ private:
 			EdgegapEditorActions::VerifyToken();
 			QuitLater(5.0f);
 		});
-		Add(TEXT("Edgegap.BuildAndPush"), TEXT("Edgegap.BuildAndPush [VersionOnly]"), [](const TArray<FString>& Args)
+		Add(TEXT("Edgegap.BuildAndPush"), TEXT("Edgegap.BuildAndPush [ImageOnly|VersionOnly]"), [](const TArray<FString>& Args)
 		{
-			RunPipeline(EdgegapEditorActions::BuildAndPush(Args.Num() > 0 && Args[0].Equals(TEXT("VersionOnly"), ESearchCase::IgnoreCase)));
+			const FString Mode = Args.Num() > 0 ? Args[0] : FString();
+			RunPipeline(EdgegapEditorActions::BuildAndPush(
+				Mode.Equals(TEXT("VersionOnly"), ESearchCase::IgnoreCase) ? EEdgegapPushMode::VersionOnly
+				: Mode.Equals(TEXT("ImageOnly"), ESearchCase::IgnoreCase) ? EEdgegapPushMode::ImageOnly
+				: EEdgegapPushMode::Full));
 		});
 		Add(TEXT("Edgegap.DeployTest"), TEXT("Deploy the current version near this machine."), [](const TArray<FString>&)
 		{

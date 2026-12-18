@@ -41,6 +41,9 @@ public:
 		};
 	}
 
+	/** Runs when the pipeline ends, whether it succeeded, failed or was cancelled (e.g. deleting temporary credentials). */
+	void AddCleanup(TFunction<void()> Cleanup) { Cleanups.Add(MoveTemp(Cleanup)); }
+
 	void Run(TFunction<void(bool)> OnFinished = nullptr);
 	void Cancel();
 	bool IsRunning() const { return bRunning; }
@@ -60,6 +63,7 @@ private:
 
 	FString Title;
 	TArray<FNamedStep> Steps;
+	TArray<TFunction<void()>> Cleanups;
 	TFunction<void(bool)> Done;
 	TSharedPtr<FMonitoredProcess> CurrentProcess;
 	TSharedPtr<SNotificationItem> Notification;

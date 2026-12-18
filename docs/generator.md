@@ -11,8 +11,9 @@ python generator/generate.py --service matchmaker --spec https://om-xxxxxxxxxx.e
 # The Edgegap API (v1 and v2 merged)
 python generator/generate.py --service api --spec https://api.edgegap.com/swagger.json --spec https://api.edgegap.com/v2/swagger.json --out Plugin/EdgegapSDK/Source
 
-# Your server browser
-python generator/generate.py --service serverbrowser --spec https://<your server browser>/swagger/v1/swagger.json --out Plugin/EdgegapSDK/Source
+# Your server browser: its description comes from the Edgegap API (the id is in GET /v3/managed-services/server-browser/instances)
+curl -H "authorization: $EDGEGAP_API_TOKEN" https://api.edgegap.com/v3/managed-services/server-browser/instances/<id>/openapi -o server-browser.json
+python generator/generate.py --service serverbrowser --spec server-browser.json --out Plugin/EdgegapSDK/Source
 ```
 
 | Argument | Meaning |

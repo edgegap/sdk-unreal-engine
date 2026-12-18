@@ -62,7 +62,7 @@ void SEdgegapPanel::Construct(const FArguments& InArgs)
 			+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
 			[
 				SNew(STextBlock).AutoWrapText(true).Text(LOCTEXT("Intro",
-					"Secrets (API token, registry login) are per developer: Project Settings > Plugins > Edgegap (my secrets). "
+					"Your API token is per developer: Project Settings > Plugins > Edgegap (my secrets). Build and Push gets short-lived registry credentials with it. "
 					"Matchmaker and server browser URLs: Project Settings > Plugins > Edgegap."))
 			]
 			+ SVerticalBox::Slot().AutoHeight()
@@ -101,12 +101,12 @@ void SEdgegapPanel::Construct(const FArguments& InArgs)
 				+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 4, 0)
 				[
 					Button(LOCTEXT("BuildPush", "Build and Push"), LOCTEXT("BuildPushTip", "Package the Linux server, build and push the image, create the app (if needed) and the version."),
-						FOnClicked::CreateLambda([this]() { return Run(EdgegapEditorActions::BuildAndPush(false)); }), Idle)
+						FOnClicked::CreateLambda([this]() { return Run(EdgegapEditorActions::BuildAndPush(EEdgegapPushMode::Full)); }), Idle)
 				]
 				+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 4, 0)
 				[
 					Button(LOCTEXT("VersionOnly", "Create Version Only"), LOCTEXT("VersionOnlyTip", "Register an image you already pushed (tag = Version Name)."),
-						FOnClicked::CreateLambda([this]() { return Run(EdgegapEditorActions::BuildAndPush(true)); }), Idle)
+						FOnClicked::CreateLambda([this]() { return Run(EdgegapEditorActions::BuildAndPush(EEdgegapPushMode::VersionOnly)); }), Idle)
 				]
 				+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 4, 0)
 				[

@@ -82,13 +82,6 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Build")
 	FString ExtraServerArguments;
 
-	UPROPERTY(Config, EditAnywhere, Category = "Container Registry")
-	FString RegistryUrl = TEXT("registry.edgegap.com");
-
-	/** Your registry project (Dashboard > Container Registry), e.g. edgegap-abcd1234. Image: <url>/<project>/<app>:<version>. */
-	UPROPERTY(Config, EditAnywhere, Category = "Container Registry")
-	FString RegistryProject;
-
 	UFUNCTION()
 	static TArray<FString> GetProtocols() { return { TEXT("UDP"), TEXT("TCP"), TEXT("TCP/UDP"), TEXT("HTTP"), TEXT("HTTPS"), TEXT("WS"), TEXT("WSS") }; }
 };

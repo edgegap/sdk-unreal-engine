@@ -21,22 +21,37 @@ A Blueprint-only project needs one C++ class added first (**Tools > New C++ Clas
 
 3. In the editor, open **Tools > Edgegap** and fill in:
    - **App Name:** your Edgegap application. It is created if it doesn't exist.
-   - **Registry Project:** from **Dashboard > Container Registry**, for example `edgegap-abcd1234`.
    - **Port / Protocol:** `7777` / `UDP` for Unreal's default network driver.
-4. In **Project Settings > Plugins > Edgegap (my secrets)**, enter your API token and your registry username and token. These are saved in your `Saved/` folder, so they are never committed. Environment variables work too; see [Editor tools](editor.md#credentials).
+4. In **Project Settings > Plugins > Edgegap (my secrets)**, enter your API token (**Dashboard > User Settings > Tokens**). It is saved in your `Saved/` folder, so it is never committed. `EDGEGAP_API_TOKEN` works too; see [Editor tools](editor.md#credentials).
 5. Click **Build and Push**. The log shows each step:
    1. It packages the Linux server in Epic's container image.
-   2. It builds and pushes your server image.
-   3. It creates the app if it doesn't exist.
-   4. It registers a version named with the UTC time (`YYYYMMDD-HHMM`).
+   2. It builds your server image.
+   3. It finds your Edgegap registry through the API (`POST /v3/container-registry`), gets short-lived push credentials, pushes the image and deletes the credentials.
+   4. It creates the app if it doesn't exist.
+   5. It registers a version named with the UTC time (`YYYYMMDD-HHMM`). Edgegap pulls it from your registry by itself (`registry_profile: Edgegap`), so the version stores no registry password.
 
 To check the server before involving a matchmaker, click **Deploy Test Server**. It deploys near you and prints the address to `open`.
 
 ## 3. Create a matchmaker
 
-1. In the Edgegap dashboard, create a matchmaker. Use [`HostProject/matchmaker-config.json`](../HostProject/matchmaker-config.json) as a starting point, and set `application.name` and `application.version` to the app and version you just pushed. The sample matches 2 players with less than 150 ms to the server.
-2. Start the matchmaker. Copy its URL (`https://om-xxxxxxxxxx.edgegap.net`) and auth token.
-3. In **Project Settings > Plugins > Edgegap**, set **Matchmaker Url** and **Matchmaker Token**.
+[`scripts/edgegap-setup.sh`](../scripts/edgegap-setup.sh) (or `.ps1` on Windows) creates the matchmaker through the Edgegap API from [`HostProject/matchmaker-config.json`](../HostProject/matchmaker-config.json), points its profiles at your app and version, starts it and prints its URL and token. The sample matches 2 players with less than 150 ms to the server.
+
+1. Run it with the app and the version that **Build and Push** created:
+
+   ```bash
+   export EDGEGAP_API_TOKEN="token <your API token>"
+   ./scripts/edgegap-setup.sh --app my-game --tag 20261217-1200 --only matchmaker
+   ```
+
+   ```powershell
+   $env:EDGEGAP_API_TOKEN = "token <your API token>"
+   ./scripts/edgegap-setup.ps1 -App my-game -Tag 20261217-1200 -Only matchmaker
+   ```
+
+   Use `--mm-config <file>` for your own configuration. Running it again reuses the matchmaker with the same name and starts it if it stopped.
+2. In **Project Settings > Plugins > Edgegap**, set **Matchmaker Url** and **Matchmaker Token** to the values it printed.
+
+You can also create the matchmaker in the Edgegap dashboard with the same configuration. The script and the raw API calls are in the [README](../README.md#set-up-with-the-api).
 
 ## 4. Generate code for your matchmaker
 
@@ -101,4 +116,4 @@ $env:EDGEGAP_MM_TOKEN = "<matchmaker token>"
 .\HostProject\e2e-tickets.ps1 -Project C:\Path\To\YourProject.uproject
 ```
 
-When you are done, stop leftover deployments from **Tools > Edgegap > Running deployments**, or from the dashboard.
+When you are done, stop leftover deployments from **Tools > Edgegap > Running deployments**, and stop or delete the matchmaker with `./scripts/edgegap-setup.sh --app my-game --delete`.

@@ -8,7 +8,7 @@ The `EdgegapSDKEditor` module adds a **Tools > Edgegap** panel. It takes a proje
 | --- | --- |
 | **Verify API Token** | Lists your Edgegap applications with the API token |
 | **Open Settings** | Opens **Project Settings > Plugins > Edgegap** |
-| **Build and Push** | Packages the Linux server, builds and pushes its image, creates the app if needed, and registers the version |
+| **Build and Push** | Packages the Linux server, builds and pushes its image with short-lived registry credentials, creates the app if needed, and registers the version |
 | **Create Version Only** | Registers an image you already pushed. The tag must equal **Version Name**. |
 | **Deploy Test Server** | Deploys the version near your public IP, waits until it is ready and prints the address to `open` |
 | **Running deployments** | Lists deployments, each with a **Stop** button |
@@ -33,7 +33,6 @@ Saved in `Config/DefaultEditor.ini`, so they are shared with your team:
 | Server Target | `<Project>Server` | Your server target |
 | Server Map | The project's server default map | Map the server opens |
 | Extra Server Arguments | | Added to the server command line in the image |
-| Registry Url / Registry Project | `registry.edgegap.com` / | The image goes to `<url>/<project>/<app>:<version>` |
 
 ### What Build and Push runs
 
@@ -42,9 +41,14 @@ Saved in `Config/DefaultEditor.ini`, so they are shared with your team:
    - The server runs as a non-root user, because Unreal refuses to run as root.
    - It starts with `exec`, so it receives Edgegap's stop signal.
    - It runs with `-log -port=<port>`.
-3. **Image.** `docker build --platform linux/amd64`, then `docker login` and `docker push`. A failed login only warns, since an earlier `docker login` may still allow the push.
-4. **App.** The app is created if it doesn't exist.
-5. **Version.** It registers the image with the CPU, memory, port and registry credentials. Port checks are turned off for UDP, which Edgegap can't health-check.
+3. **Image.** `docker build --platform linux/amd64`, tagged `<app>:<version>` locally.
+4. **Push.** Everything here goes through the Edgegap API with your API token, so there is nothing to copy from the dashboard:
+   - `POST /v3/container-registry` gives your registry (`registry.edgegap.com/<project>`), and creates it on first use.
+   - `POST /v3/container-registry/short-lived-credentials` gives a username and a `secret`. The secret goes to `docker login --password-stdin` through the child process's environment, never on a command line or in the log.
+   - `docker push`, retried up to 4 times, since new credentials can take a few seconds to be accepted.
+   - `DELETE /v3/container-registry/short-lived-credentials/{id}` right after the push, and again when the pipeline ends for any reason.
+5. **App.** The app is created if it doesn't exist.
+6. **Version.** It registers the image with the CPU, memory and port, and `registry_profile: "Edgegap"`, so Edgegap pulls from your registry without a stored login. Port checks are turned off for UDP, which Edgegap can't health-check.
 
 The first Docker build downloads Epic's image, which is 15–25 GB compressed. Later builds reuse it and the volume.
 
@@ -60,6 +64,7 @@ UnrealEditor-Cmd MyGame.uproject -ExecCmds="Edgegap.BuildAndPush" -EdgegapQuitWh
 | --- | --- |
 | `Edgegap.VerifyToken` | List applications |
 | `Edgegap.BuildAndPush` | Build, push and register the version |
+| `Edgegap.BuildAndPush ImageOnly` | Skip packaging: rebuild the image from `Saved/Edgegap/Docker/LinuxServer`, push it and register the version |
 | `Edgegap.BuildAndPush VersionOnly` | Register an already pushed image |
 | `Edgegap.DeployTest` | Deploy the current version near this machine |
 | `Edgegap.ListDeployments` | Log running deployments |
@@ -78,8 +83,8 @@ Each value is taken from the first source that has it:
 | Edgegap API token | `Set Connection` → `EDGEGAP_API_TOKEN` → **Edgegap (my secrets)** (editor only) → the packaged token, when enabled |
 | Server browser URL / client token | `-EdgegapSBUrl=` / `-EdgegapSBToken=` → `EDGEGAP_SB_URL` / `EDGEGAP_SB_CLIENT_TOKEN` → Project Settings |
 | Server browser server token | `EDGEGAP_SB_SERVER_TOKEN` → **Edgegap (my secrets)** |
-| Registry username / token | **Edgegap (my secrets)** → `EDGEGAP_REGISTRY_USERNAME` / `EDGEGAP_REGISTRY_TOKEN` |
 
+- Registry credentials are short-lived: Build and Push gets them from the API with your API token and deletes them after the push.
 - The API token can't be passed on the command line, because Unreal writes the command line to its log.
 - The API token is sent as `token <value>`. Enter it with or without that prefix.
 - **Edgegap (my secrets)** is saved in `Saved/Config/<Platform>/EditorPerProjectUserSettings.ini`. It is never committed, and never staged into packaged builds.
